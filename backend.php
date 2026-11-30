@@ -1,0 +1,677 @@
+<?php
+/**
+ * backend.php
+ * ============================================================
+ * SEMUA query CRUD dan logika bisnis aplikasi Tirta Musi ada di file ini.
+ * Halaman (login.php, index.php, petugas_dashboard.php, koordinator_dashboard.php)
+ * hanya memanggil fungsi di sini dan menampilkan hasilnya.
+ *
+ * DAFTAR BAGIAN
+ *   1. Konstanta
+ *   2. Sesi, CSRF, flash message, dan akses per peran
+ *   3. Autentikasi (login & logout)
+ *   4. Warga        : data pelanggan, ajukan aduan, cek akses aduan
+ *   5. Petugas      : daftar tugas, ubah status (dengan validasi transisi)
+ *   6. Koordinator  : indikator tertunda, penugasan petugas
+ *   7. Laporan      : KPI, rekap per kategori/wilayah/status, aduan diproses
+ *   8. Data master  : CRUD wilayah dan kategori
+ *   9. Fungsi bersama: pencarian aduan, filter, riwayat tindak lanjut, nomor aduan
+ * ============================================================
+ */
+
+require_once __DIR__ . '/koneksi.php';
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+/* =====================================================
+   1. KONSTANTA
+   ===================================================== */
+
+const STATUS_LIST = ['Diajukan', 'Diproses', 'Selesai', 'Ditolak'];
+
+// Perubahan status yang diizinkan untuk petugas
+const TRANSISI_STATUS = [
+    'Diajukan' => ['Diproses', 'Ditolak'],
+    'Diproses' => ['Selesai'],
+];
+
+// Konfigurasi tabel data master
+const MASTER = [
+    'wilayah'  => ['tabel' => 'wilayah',  'kolom' => 'id_wilayah',  'label' => 'Wilayah'],
+    'kategori' => ['tabel' => 'kategori', 'kolom' => 'id_kategori', 'label' => 'Kategori'],
+];
+
+/* =====================================================
+   2. SESI, CSRF, FLASH MESSAGE, DAN AKSES
+   ===================================================== */
+
+function redirect(string $url): void
+{
+    header('Location: ' . $url);
+    exit;
+}
+
+function csrf_token(): string
+{
+    if (empty($_SESSION['csrf'])) {
+        $_SESSION['csrf'] = bin2hex(random_bytes(16));
+    }
+    return $_SESSION['csrf'];
+}
+
+function csrf_valid(): bool
+{
+    return isset($_POST['csrf'], $_SESSION['csrf'])
+        && hash_equals($_SESSION['csrf'], (string) $_POST['csrf']);
+}
+
+function set_flash(string $tipe, string $pesan): void
+{
+    $_SESSION['flash'] = ['tipe' => $tipe, 'pesan' => $pesan];
+}
+
+/** Mengambil flash message lalu menghapusnya dari session. */
+function ambil_flash(): ?array
+{
+    $flash = $_SESSION['flash'] ?? null;
+    unset($_SESSION['flash']);
+    return $flash;
+}
+
+/** Halaman tujuan sesuai peran pengguna. */
+function halaman_dashboard(string $peran): string
+{
+    $peta = [
+        'warga'       => 'index.php',
+        'petugas'     => 'petugas_dashboard.php',
+        'koordinator' => 'koor_dashboard.php',
+    ];
+
+    return $peta[$peran] ?? 'login.php';
+}
+
+/** Halaman hanya bisa diakses oleh peran yang sesuai. */
+function require_login(string $peran): void
+{
+    if (empty($_SESSION['id_pengguna']) || ($_SESSION['peran'] ?? '') !== $peran) {
+        set_flash('danger', 'Silakan masuk terlebih dahulu.');
+        redirect('login.php');
+    }
+}
+
+/** Hasil operasi standar: ['ok' => bool, 'pesan' => string]. */
+function berhasil(string $pesan): array
+{
+    return ['ok' => true, 'pesan' => $pesan];
+}
+
+function gagal(string $pesan): array
+{
+    return ['ok' => false, 'pesan' => $pesan];
+}
+
+/* =====================================================
+   3. AUTENTIKASI
+   ===================================================== */
+
+/**
+ * Mencocokkan akun dan password dengan tabel pengguna.
+ * Jika berhasil, menyimpan data pengguna ke session dan mengembalikan datanya.
+ */
+function login_pengguna(string $akun, string $password): ?array
+{
+    $stmt = koneksi()->prepare(
+        'SELECT id_pengguna, akun, password, nama_simulasi, peran
+         FROM pengguna WHERE akun = ? LIMIT 1'
+    );
+    $stmt->execute([$akun]);
+    $user = $stmt->fetch();
+
+    if (!$user || !password_verify($password, $user['password'])) {
+        return null;
+    }
+
+    session_regenerate_id(true);
+    $_SESSION['id_pengguna']   = (int) $user['id_pengguna'];
+    $_SESSION['akun']          = $user['akun'];
+    $_SESSION['nama_simulasi'] = $user['nama_simulasi'];
+    $_SESSION['peran']         = $user['peran'];
+
+    return $user;
+}
+
+function logout_pengguna(): void
+{
+    $_SESSION = [];
+
+    if (ini_get('session.use_cookies')) {
+        $p = session_get_cookie_params();
+        setcookie(session_name(), '', time() - 42000, $p['path'], $p['domain'], $p['secure'], $p['httponly']);
+    }
+
+    session_destroy();
+}
+
+/* =====================================================
+   4. WARGA (index.php)
+   ===================================================== */
+
+/** Data pelanggan beserta wilayah dan alamat, untuk formulir yang readonly. */
+function ambil_data_pelanggan(int $idWarga): ?array
+{
+    $stmt = koneksi()->prepare(
+        'SELECT p.id_pengguna, p.id_wilayah, p.akun, p.nama_simulasi, p.alamat, w.nama AS wilayah
+         FROM pengguna p
+         JOIN wilayah w ON w.id_wilayah = p.id_wilayah
+         WHERE p.id_pengguna = ?'
+    );
+    $stmt->execute([$idWarga]);
+
+    return $stmt->fetch() ?: null;
+}
+
+/** Daftar kategori aduan. */
+function ambil_semua_kategori(): array
+{
+    return koneksi()
+        ->query('SELECT id_kategori, nama FROM kategori ORDER BY id_kategori')
+        ->fetchAll();
+}
+
+/**
+ * Menyimpan aduan baru dengan status Diajukan dan id_petugas NULL.
+ * Nomor aduan dibuat otomatis: ADU-YYYYMMDD-XXX.
+ */
+function ajukan_aduan(int $idWarga, int $idKategori, string $uraian): array
+{
+    $uraian = trim($uraian);
+
+    $idKategoriValid = array_map(static fn($k) => (int) $k['id_kategori'], ambil_semua_kategori());
+    if (!in_array($idKategori, $idKategoriValid, true)) {
+        return gagal('Pilih kategori pengaduan dari daftar.');
+    }
+    if ($uraian === '') {
+        return gagal('Uraian keluhan wajib diisi.');
+    }
+
+    $pelanggan = ambil_data_pelanggan($idWarga);
+    if (!$pelanggan) {
+        return gagal('Data pelanggan tidak ditemukan.');
+    }
+
+    $db = koneksi();
+    $waktu = date('Y-m-d H:i:s');
+    $nomor = buat_nomor_aduan($db, $waktu);
+
+    $db->prepare(
+        "INSERT INTO pengaduan (nomor_aduan, id_warga, id_kategori, id_wilayah, id_petugas, uraian, status, waktu_masuk)
+         VALUES (?, ?, ?, ?, NULL, ?, 'Diajukan', ?)"
+    )->execute([$nomor, $idWarga, $idKategori, (int) $pelanggan['id_wilayah'], $uraian, $waktu]);
+
+    return ['ok' => true, 'pesan' => "Pengaduan berhasil dikirim dengan nomor $nomor.", 'nomor' => $nomor];
+}
+
+/**
+ * Memeriksa apakah nomor aduan milik warga ini.
+ * Mengembalikan: 'ok', 'ditolak' (milik warga lain), atau 'tidak_ditemukan'.
+ */
+function cek_akses_aduan(int $idWarga, string $nomor): string
+{
+    $stmt = koneksi()->prepare('SELECT id_warga FROM pengaduan WHERE nomor_aduan = ?');
+    $stmt->execute([$nomor]);
+    $pemilik = $stmt->fetchColumn();
+
+    if ($pemilik === false) {
+        return 'tidak_ditemukan';
+    }
+
+    return (int) $pemilik === $idWarga ? 'ok' : 'ditolak';
+}
+
+/* =====================================================
+   5. PETUGAS (petugas_dashboard.php)
+   ===================================================== */
+
+/**
+ * Mengubah status aduan tugas petugas.
+ * Validasi: aduan harus milik petugas, transisi harus diizinkan, dan catatan wajib diisi.
+ * Riwayat (tindak_lanjut) dan status (pengaduan) disimpan dalam satu transaksi.
+ */
+function ubah_status_aduan(int $idPetugas, int $idPengaduan, string $statusBaru, string $catatan): array
+{
+    $db = koneksi();
+
+    $stmt = $db->prepare('SELECT status FROM pengaduan WHERE id_pengaduan = ? AND id_petugas = ?');
+    $stmt->execute([$idPengaduan, $idPetugas]);
+    $statusSekarang = $stmt->fetchColumn();
+
+    if ($statusSekarang === false) {
+        return gagal('Aduan tidak ditemukan atau bukan tugas Anda.');
+    }
+
+    $diizinkan = TRANSISI_STATUS[$statusSekarang] ?? [];
+    if (!in_array($statusBaru, $diizinkan, true)) {
+        return gagal("Perubahan status dari $statusSekarang ke $statusBaru tidak diizinkan.");
+    }
+
+    $catatan = trim($catatan);
+    if ($catatan === '') {
+        return gagal('Catatan wajib diisi. Status tidak diubah.');
+    }
+
+    try {
+        $db->beginTransaction();
+
+        $db->prepare(
+            'INSERT INTO tindak_lanjut (id_pengaduan, id_pengguna, status, catatan, waktu)
+             VALUES (?, ?, ?, ?, NOW())'
+        )->execute([$idPengaduan, $idPetugas, $statusBaru, $catatan]);
+
+        $db->prepare(
+            'UPDATE pengaduan
+             SET status = ?, waktu_selesai = IF(? = "Selesai", NOW(), NULL)
+             WHERE id_pengaduan = ?'
+        )->execute([$statusBaru, $statusBaru, $idPengaduan]);
+
+        $db->commit();
+    } catch (Throwable $ex) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+        return gagal('Gagal menyimpan pembaruan. Silakan coba lagi.');
+    }
+
+    return berhasil("Status aduan berhasil diubah menjadi $statusBaru.");
+}
+
+/* =====================================================
+   6. KOORDINATOR - ADUAN & PENUGASAN
+   ===================================================== */
+
+/** Kategori atau wilayah dengan jumlah aduan tertunda (Diajukan & Diproses) terbanyak. */
+function tertunda_terbanyak(string $jenis): ?array
+{
+    $c = master_cfg($jenis);
+
+    $sql = "SELECT m.nama, COUNT(*) AS jumlah
+            FROM pengaduan pg
+            JOIN {$c['tabel']} m ON m.{$c['kolom']} = pg.{$c['kolom']}
+            WHERE pg.status IN ('Diajukan', 'Diproses')
+            GROUP BY m.{$c['kolom']}, m.nama
+            ORDER BY jumlah DESC
+            LIMIT 1";
+
+    return koneksi()->query($sql)->fetch() ?: null;
+}
+
+/** Daftar petugas lapangan untuk dropdown penugasan. */
+function ambil_daftar_petugas(): array
+{
+    return koneksi()
+        ->query("SELECT id_pengguna, nama_simulasi FROM pengguna WHERE peran = 'petugas' ORDER BY nama_simulasi")
+        ->fetchAll();
+}
+
+/**
+ * Menugaskan petugas ke aduan berstatus Diajukan.
+ * Status tidak diubah: hanya kolom id_petugas yang diperbarui.
+ */
+function tugaskan_petugas(int $idAduan, int $idPetugas): array
+{
+    $db = koneksi();
+
+    $cekPetugas = $db->prepare("SELECT 1 FROM pengguna WHERE id_pengguna = ? AND peran = 'petugas'");
+    $cekPetugas->execute([$idPetugas]);
+    if (!$cekPetugas->fetchColumn()) {
+        return gagal('Petugas yang dipilih tidak valid.');
+    }
+
+    $cekAduan = $db->prepare("SELECT 1 FROM pengaduan WHERE id_pengaduan = ? AND status = 'Diajukan'");
+    $cekAduan->execute([$idAduan]);
+    if (!$cekAduan->fetchColumn()) {
+        return gagal('Penugasan hanya dapat dilakukan pada aduan berstatus Diajukan.');
+    }
+
+    $db->prepare('UPDATE pengaduan SET id_petugas = ? WHERE id_pengaduan = ?')
+       ->execute([$idPetugas, $idAduan]);
+
+    return berhasil('Petugas berhasil ditugaskan. Status aduan tetap Diajukan.');
+}
+
+/* =====================================================
+   7. KOORDINATOR - LAPORAN & STATISTIK
+   ===================================================== */
+
+/**
+ * KPI dalam rentang tanggal masuk.
+ * rata_durasi hanya dihitung dari aduan berstatus Selesai.
+ */
+function laporan_kpi(string $dari, string $sampai): array
+{
+    $stmt = koneksi()->prepare(
+        "SELECT COUNT(*) AS total,
+                SUM(pg.status = 'Selesai') AS selesai,
+                ROUND(AVG(CASE WHEN pg.status = 'Selesai' AND pg.waktu_selesai IS NOT NULL
+                               THEN DATEDIFF(pg.waktu_selesai, pg.waktu_masuk) END), 1) AS rata_durasi
+         FROM pengaduan pg
+         WHERE DATE(pg.waktu_masuk) BETWEEN ? AND ?"
+    );
+    $stmt->execute([$dari, $sampai]);
+
+    $hasil = $stmt->fetch();
+
+    return [
+        'total'       => (int) $hasil['total'],
+        'selesai'     => (int) $hasil['selesai'],
+        'rata_durasi' => $hasil['rata_durasi'] !== null ? (float) $hasil['rata_durasi'] : null,
+    ];
+}
+
+/** Rekap jumlah aduan per kategori atau wilayah (termasuk yang bernilai 0). */
+function rekap_master(string $jenis, string $dari, string $sampai): array
+{
+    $c = master_cfg($jenis);
+
+    $stmt = koneksi()->prepare(
+        "SELECT m.nama, COUNT(pg.id_pengaduan) AS jumlah
+         FROM {$c['tabel']} m
+         LEFT JOIN pengaduan pg ON pg.{$c['kolom']} = m.{$c['kolom']}
+              AND DATE(pg.waktu_masuk) BETWEEN ? AND ?
+         GROUP BY m.{$c['kolom']}, m.nama
+         ORDER BY m.{$c['kolom']}"
+    );
+    $stmt->execute([$dari, $sampai]);
+
+    return $stmt->fetchAll();
+}
+
+/** Rekap jumlah aduan per status, dalam urutan STATUS_LIST. */
+function rekap_status(string $dari, string $sampai): array
+{
+    $stmt = koneksi()->prepare(
+        'SELECT status, COUNT(*) AS jumlah
+         FROM pengaduan
+         WHERE DATE(waktu_masuk) BETWEEN ? AND ?
+         GROUP BY status'
+    );
+    $stmt->execute([$dari, $sampai]);
+    $per = array_column($stmt->fetchAll(), 'jumlah', 'status');
+
+    $hasil = [];
+    foreach (STATUS_LIST as $s) {
+        $hasil[$s] = (int) ($per[$s] ?? 0);
+    }
+
+    return $hasil;
+}
+
+/* =====================================================
+   8. DATA MASTER (wilayah & kategori)
+   ===================================================== */
+
+/** Konfigurasi tabel master, atau error jika jenisnya tidak dikenal. */
+function master_cfg(string $jenis): array
+{
+    if (!isset(MASTER[$jenis])) {
+        throw new InvalidArgumentException("Jenis data master tidak dikenal: $jenis");
+    }
+
+    return MASTER[$jenis];
+}
+
+/** Semua data master. Kolom id selalu diberi alias 'id'. */
+function ambil_master(string $jenis): array
+{
+    $c = master_cfg($jenis);
+
+    return koneksi()
+        ->query("SELECT {$c['kolom']} AS id, kode, nama FROM {$c['tabel']} ORDER BY {$c['kolom']}")
+        ->fetchAll();
+}
+
+/** Satu data master berdasarkan id, untuk mode ubah. */
+function ambil_master_satu(string $jenis, int $id): ?array
+{
+    $c = master_cfg($jenis);
+
+    $stmt = koneksi()->prepare(
+        "SELECT {$c['kolom']} AS id, kode, nama FROM {$c['tabel']} WHERE {$c['kolom']} = ?"
+    );
+    $stmt->execute([$id]);
+
+    return $stmt->fetch() ?: null;
+}
+
+/** Tambah data baru jika $id = 0, atau ubah nama jika $id > 0 (kode tidak diubah). */
+function simpan_master(string $jenis, int $id, string $kode, string $nama): array
+{
+    $c = master_cfg($jenis);
+    $kode = strtoupper(trim($kode));
+    $nama = trim($nama);
+
+    if ($kode === '' || $nama === '') {
+        return gagal('Kode dan nama wajib diisi.');
+    }
+
+    try {
+        if ($id > 0) {
+            koneksi()->prepare("UPDATE {$c['tabel']} SET nama = ? WHERE {$c['kolom']} = ?")
+                     ->execute([$nama, $id]);
+            return berhasil("Data {$c['label']} berhasil diubah.");
+        }
+
+        koneksi()->prepare("INSERT INTO {$c['tabel']} (kode, nama) VALUES (?, ?)")
+                 ->execute([$kode, $nama]);
+        return berhasil("Data {$c['label']} berhasil ditambahkan.");
+    } catch (PDOException $ex) {
+        if ($ex->getCode() === '23000') {
+            return gagal('Kode tersebut sudah digunakan oleh data lain.');
+        }
+        throw $ex;
+    }
+}
+
+/** Menghapus data master. Gagal jika masih dipakai data lain (foreign key). */
+function hapus_master(string $jenis, int $id): array
+{
+    $c = master_cfg($jenis);
+
+    try {
+        koneksi()->prepare("DELETE FROM {$c['tabel']} WHERE {$c['kolom']} = ?")->execute([$id]);
+        return berhasil("Data {$c['label']} berhasil dihapus.");
+    } catch (PDOException $ex) {
+        if ($ex->getCode() === '23000') {
+            return gagal("Data {$c['label']} tidak dapat dihapus karena masih digunakan oleh data lain.");
+        }
+        throw $ex;
+    }
+}
+
+/* =====================================================
+   PROFIL PETUGAS DAN PENGELOLAAN AKUN PETUGAS
+   ===================================================== */
+
+function ambil_profil_pengguna(int $idPengguna): ?array
+{
+    $stmt = koneksi()->prepare(
+        'SELECT id_pengguna, akun, nama_simulasi, peran FROM pengguna WHERE id_pengguna = ?'
+    );
+    $stmt->execute([$idPengguna]);
+    return $stmt->fetch() ?: null;
+}
+
+function ubah_password_pengguna(int $idPengguna, string $passwordLama, string $passwordBaru): array
+{
+    $stmt = koneksi()->prepare('SELECT password FROM pengguna WHERE id_pengguna = ?');
+    $stmt->execute([$idPengguna]);
+    $hash = $stmt->fetchColumn();
+
+    if (!$hash || !password_verify($passwordLama, $hash)) {
+        return gagal('Password saat ini tidak sesuai.');
+    }
+    if (strlen($passwordBaru) < 8) {
+        return gagal('Password baru minimal 8 karakter.');
+    }
+
+    $stmt = koneksi()->prepare('UPDATE pengguna SET password = ? WHERE id_pengguna = ?');
+    $stmt->execute([password_hash($passwordBaru, PASSWORD_DEFAULT), $idPengguna]);
+    return berhasil('Password berhasil diubah.');
+}
+
+function tambah_petugas(string $akun, string $nama, string $password): array
+{
+    $akun = trim($akun);
+    $nama = trim($nama);
+    if (!preg_match('/^[A-Za-z0-9_.-]{3,20}$/', $akun)) {
+        return gagal('Username harus 3-20 karakter dan hanya boleh berisi huruf, angka, titik, garis bawah, atau tanda hubung.');
+    }
+    if ($nama === '' || strlen($nama) > 100) {
+        return gagal('Nama petugas wajib diisi dan maksimal 100 karakter.');
+    }
+    if (strlen($password) < 8) {
+        return gagal('Password petugas minimal 8 karakter.');
+    }
+
+    try {
+        $stmt = koneksi()->prepare(
+            "INSERT INTO pengguna (akun, password, nama_simulasi, peran) VALUES (?, ?, ?, 'petugas')"
+        );
+        $stmt->execute([$akun, password_hash($password, PASSWORD_DEFAULT), $nama]);
+        return berhasil('Akun petugas berhasil ditambahkan.');
+    } catch (PDOException $ex) {
+        if ($ex->getCode() === '23000') {
+            return gagal('Username tersebut sudah digunakan.');
+        }
+        throw $ex;
+    }
+}
+
+function hapus_petugas(int $idPetugas): array
+{
+    $stmt = koneksi()->prepare("DELETE FROM pengguna WHERE id_pengguna = ? AND peran = 'petugas'");
+    try {
+        $stmt->execute([$idPetugas]);
+        return $stmt->rowCount() ? berhasil('Akun petugas berhasil dihapus.') : gagal('Akun petugas tidak ditemukan.');
+    } catch (PDOException $ex) {
+        if ($ex->getCode() === '23000') {
+            return gagal('Petugas tidak dapat dihapus karena masih tercatat pada aduan atau riwayat tindak lanjut.');
+        }
+        throw $ex;
+    }
+}
+
+function ambil_daftar_petugas_lengkap(): array
+{
+    return koneksi()->query(
+        "SELECT p.id_pengguna, p.akun, p.nama_simulasi, COUNT(pg.id_pengaduan) AS jumlah_aduan
+         FROM pengguna p LEFT JOIN pengaduan pg ON pg.id_petugas = p.id_pengguna
+         WHERE p.peran = 'petugas'
+         GROUP BY p.id_pengguna, p.akun, p.nama_simulasi
+         ORDER BY p.nama_simulasi"
+    )->fetchAll();
+}
+
+/* =====================================================
+   9. FUNGSI BERSAMA
+   ===================================================== */
+
+/**
+ * Membuat klausa WHERE dari filter pencarian.
+ * Kunci filter: cari, kategori, wilayah, status, hari (7/30), tanggal (YYYY-MM-DD).
+ */
+function buat_filter_aduan(array $filter, string $alias = 'pg'): array
+{
+    $where = [];
+    $params = [];
+
+    if (!empty($filter['cari'])) {
+        $where[] = "$alias.nomor_aduan LIKE ?";
+        $params[] = '%' . $filter['cari'] . '%';
+    }
+    if (!empty($filter['kategori'])) {
+        $where[] = "$alias.id_kategori = ?";
+        $params[] = (int) $filter['kategori'];
+    }
+    if (!empty($filter['wilayah'])) {
+        $where[] = "$alias.id_wilayah = ?";
+        $params[] = (int) $filter['wilayah'];
+    }
+    if (!empty($filter['status'])) {
+        $where[] = "$alias.status = ?";
+        $params[] = $filter['status'];
+    }
+    if (!empty($filter['hari'])) {
+        $where[] = "DATE($alias.waktu_masuk) >= ?";
+        $params[] = date('Y-m-d', strtotime('-' . (int) $filter['hari'] . ' days'));
+    }
+    if (!empty($filter['tanggal'])) {
+        $where[] = "DATE($alias.waktu_masuk) = ?";
+        $params[] = $filter['tanggal'];
+    }
+
+    return [$where, $params];
+}
+
+/**
+ * Query utama daftar aduan untuk semua peran.
+ * $kondisi dan $parameter : kondisi wajib per peran (mis. id_warga = ?).
+ * $filter                 : filter dari pengguna (lihat buat_filter_aduan).
+ */
+function cari_aduan(array $kondisi, array $parameter, array $filter = []): array
+{
+    [$whereFilter, $paramFilter] = buat_filter_aduan($filter);
+
+    $semuaKondisi = array_merge(['1 = 1'], $kondisi, $whereFilter);
+    $semuaParam = array_merge($parameter, $paramFilter);
+
+    $sql = 'SELECT pg.*, k.nama AS kategori, w.nama AS wilayah,
+                   pl.nama_simulasi AS pelanggan, pl.alamat, pt.nama_simulasi AS petugas
+            FROM pengaduan pg
+            JOIN kategori k ON k.id_kategori = pg.id_kategori
+            JOIN wilayah w ON w.id_wilayah = pg.id_wilayah
+            JOIN pengguna pl ON pl.id_pengguna = pg.id_warga
+            LEFT JOIN pengguna pt ON pt.id_pengguna = pg.id_petugas
+            WHERE ' . implode(' AND ', $semuaKondisi) . '
+            ORDER BY pg.waktu_masuk DESC';
+
+    $stmt = koneksi()->prepare($sql);
+    $stmt->execute($semuaParam);
+
+    return $stmt->fetchAll();
+}
+
+/** Riwayat tindak lanjut suatu aduan, dari yang paling lama. */
+function ambil_tindak_lanjut(int $idPengaduan): array
+{
+    $stmt = koneksi()->prepare(
+        'SELECT tl.status, tl.catatan, tl.waktu, pt.nama_simulasi AS oleh
+         FROM tindak_lanjut tl
+         JOIN pengguna pt ON pt.id_pengguna = tl.id_pengguna
+         WHERE tl.id_pengaduan = ?
+         ORDER BY tl.waktu ASC'
+    );
+    $stmt->execute([$idPengaduan]);
+
+    return $stmt->fetchAll();
+}
+
+/** Nomor aduan otomatis: ADU-YYYYMMDD-XXX. */
+function buat_nomor_aduan(PDO $db, string $waktu): string
+{
+    $prefix = 'ADU-' . date('Ymd', strtotime($waktu)) . '-';
+
+    $stmt = $db->prepare('SELECT COUNT(*) FROM pengaduan WHERE nomor_aduan LIKE ?');
+    $stmt->execute([$prefix . '%']);
+
+    return $prefix . str_pad((string) ($stmt->fetchColumn() + 1), 3, '0', STR_PAD_LEFT);
+}
+
+/** Validasi tanggal format YYYY-MM-DD. */
+function valid_tanggal(string $tanggal): bool
+{
+    $d = DateTime::createFromFormat('Y-m-d', $tanggal);
+
+    return $d !== false && $d->format('Y-m-d') === $tanggal;
+}
