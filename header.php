@@ -37,7 +37,7 @@ $logoutIconOnly = $logoutIconOnly ?? false;
       </a>
       <?php if ($logoutIconOnly): ?>
         <a href="#logoutConfirmation" data-bs-toggle="modal" data-bs-target="#logoutConfirmation" class="btn btn-outline-danger fw-semibold" aria-label="Keluar" title="Keluar">
-          <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
+          <i class="bi bi-box-arrow-right" aria-hidden="true"></i> Keluar
         </a>
       <?php else: ?>
         <a href="#logoutConfirmation" data-bs-toggle="modal" data-bs-target="#logoutConfirmation" class="btn btn-outline-danger fw-semibold px-4">Keluar</a>

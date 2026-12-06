@@ -8,8 +8,8 @@ $koorSubAktif = $koorSubAktif ?? '';
       <img src="Images/Logo-PDAM-Tirta-Musi.png" alt="Logo Tirta Musi">
       <span>Pengaduan Layanan Air Bersih</span>
     </a>
-    <button class="sidebar-toggle btn btn-outline-light" type="button" data-bs-toggle="collapse" data-bs-target="#koordinatorSidebarNav" aria-expanded="false" aria-controls="koordinatorSidebarNav" aria-label="Buka menu navigasi">
-      <i class="bi bi-list" aria-hidden="true"></i><span>Menu</span>
+    <button class="sidebar-toggle btn" type="button" data-bs-toggle="collapse" data-bs-target="#koordinatorSidebarNav" aria-expanded="false" aria-controls="koordinatorSidebarNav" aria-label="Buka menu navigasi">
+      <i class="bi bi-three-dots-vertical" aria-hidden="true"></i>
     </button>
   </div>
   <nav id="koordinatorSidebarNav" class="sidebar-nav collapse" aria-label="Navigasi Koordinator">

@@ -57,8 +57,8 @@ require __DIR__ . '/header.php';
         <img src="Images/Logo-PDAM-Tirta-Musi.png" alt="Logo Tirta Musi">
         <span>Petugas Tirta Musi</span>
       </a>
-      <button class="sidebar-toggle btn btn-outline-light" type="button" data-bs-toggle="collapse" data-bs-target="#petugasSidebarNav" aria-expanded="false" aria-controls="petugasSidebarNav" aria-label="Buka menu navigasi">
-        <i class="bi bi-list" aria-hidden="true"></i><span>Menu</span>
+      <button class="sidebar-toggle btn" type="button" data-bs-toggle="collapse" data-bs-target="#petugasSidebarNav" aria-expanded="false" aria-controls="petugasSidebarNav" aria-label="Buka menu navigasi">
+        <i class="bi bi-three-dots-vertical" aria-hidden="true"></i>
       </button>
     </div>
     <nav id="petugasSidebarNav" class="sidebar-nav collapse" aria-label="Navigasi Petugas">
