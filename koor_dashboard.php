@@ -12,6 +12,7 @@ if ($dari > $sampai) [$dari, $sampai] = [$sampai, $dari];
 $kpi = laporan_kpi($dari, $sampai);
 $rekapKategori = rekap_master('kategori', $dari, $sampai);
 $rekapStatus = rekap_status($dari, $sampai);
+$rekapWilayah = rekap_master('wilayah', $dari, $sampai);
 $chartKategoriLabel = array_column($rekapKategori, 'nama');
 $chartKategoriJumlah = array_map('intval', array_column($rekapKategori, 'jumlah'));
 $chartStatusLabel = array_keys($rekapStatus);
@@ -73,16 +74,22 @@ require __DIR__ . '/header.php';
       </div>
 
       <div class="row g-3">
-        <div class="col-lg-6"><div class="rekap-box dashboard-stat-card">
+        <div class="col-lg-4"><div class="rekap-box dashboard-stat-card">
           <h2 class="h6 fw-bold mb-3">Kategori</h2>
           <?php foreach ($rekapKategori as $r): ?>
             <div class="rekap-row"><span><?= e($r['nama']) ?></span><span class="fw-semibold"><?= (int) $r['jumlah'] ?></span></div>
           <?php endforeach; ?>
         </div></div>
-        <div class="col-lg-6"><div class="rekap-box dashboard-stat-card">
+        <div class="col-lg-4"><div class="rekap-box dashboard-stat-card">
           <h2 class="h6 fw-bold mb-3">Status Aduan</h2>
           <?php foreach ($rekapStatus as $status => $jumlah): ?>
             <div class="rekap-row"><span><?= e($status) ?></span><span class="fw-semibold"><?= $jumlah ?></span></div>
+          <?php endforeach; ?>
+        </div></div>
+        <div class="col-lg-4"><div class="rekap-box dashboard-stat-card">
+          <h2 class="h6 fw-bold mb-3">Wilayah</h2>
+          <?php foreach ($rekapWilayah as $r): ?>
+            <div class="rekap-row"><span><?= e($r['nama']) ?></span><span class="fw-semibold"><?= (int) $r['jumlah'] ?></span></div>
           <?php endforeach; ?>
         </div></div>
       </div>
