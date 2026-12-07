@@ -205,10 +205,17 @@ function ajukan_aduan(int $idWarga, int $idKategori, string $uraian): array
     $waktu = date('Y-m-d H:i:s');
     $nomor = buat_nomor_aduan($db, $waktu);
 
-    $db->prepare(
-        "INSERT INTO pengaduan (nomor_aduan, id_warga, id_kategori, id_wilayah, id_petugas, uraian, status, waktu_masuk)
-         VALUES (?, ?, ?, ?, NULL, ?, 'Diajukan', ?)"
-    )->execute([$nomor, $idWarga, $idKategori, (int) $pelanggan['id_wilayah'], $uraian, $waktu]);
+    try {
+        $db->prepare(
+            "INSERT INTO pengaduan (nomor_aduan, id_warga, id_kategori, id_wilayah, id_petugas, uraian, status, waktu_masuk)
+             VALUES (?, ?, ?, ?, NULL, ?, 'Diajukan', ?)"
+        )->execute([$nomor, $idWarga, $idKategori, (int) $pelanggan['id_wilayah'], $uraian, $waktu]);
+    } catch (PDOException $e) {
+        if ((string) $e->getCode() === '23000') {
+            return gagal('Gagal mengirim pengaduan, silakan coba lagi.');
+        }
+        throw $e;
+    }
 
     return ['ok' => true, 'pesan' => "Pengaduan berhasil dikirim dengan nomor $nomor.", 'nomor' => $nomor];
 }
@@ -662,10 +669,12 @@ function buat_nomor_aduan(PDO $db, string $waktu): string
 {
     $prefix = 'ADU-' . date('Ymd', strtotime($waktu)) . '-';
 
-    $stmt = $db->prepare('SELECT COUNT(*) FROM pengaduan WHERE nomor_aduan LIKE ?');
+    $stmt = $db->prepare('SELECT MAX(CAST(SUBSTRING(nomor_aduan, 14) AS UNSIGNED)) FROM pengaduan WHERE nomor_aduan LIKE ?');
     $stmt->execute([$prefix . '%']);
 
-    return $prefix . str_pad((string) ($stmt->fetchColumn() + 1), 3, '0', STR_PAD_LEFT);
+    $maxUrut = (int) $stmt->fetchColumn();
+
+    return $prefix . str_pad((string) ($maxUrut + 1), 3, '0', STR_PAD_LEFT);
 }
 
 /** Validasi tanggal format YYYY-MM-DD. */
