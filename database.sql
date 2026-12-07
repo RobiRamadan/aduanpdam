@@ -131,6 +131,13 @@ INSERT INTO tindak_lanjut (id_pengaduan, id_pengguna, status, catatan, waktu) VA
 (4,  6, 'Ditolak',  'Alasan Penolakan: Lokasi pelanggan di Kecamatan Ilir Timur I sedang masuk jadwal pemeliharaan dan pengurasan bak distribusi utama pada tanggal 26 November 2026 pukul 05.00 - 15.00 WIB. Aliran air akan normal kembali setelah pengerjaan selesai.', '2026-11-26 10:05:00'),
 (5,  7, 'Diproses', 'Petugas sedang melakukan pengecekan instalasi di lokasi pelanggan.', '2026-11-25 11:00:00'),
 (6,  8, 'Diproses', 'Petugas sudah dijadwalkan ke lokasi untuk pengecekan meteran.', '2026-11-24 14:30:00'),
+(7,  6, 'Diproses', 'Petugas menuju lokasi untuk pemeriksaan meteran dan katup distribusi.', '2026-11-05 14:00:00'),
+(8,  6, 'Diproses', 'Petugas sudah di lokasi untuk pemeriksaan kebocoran pipa belakang rumah.', '2026-11-06 15:30:00'),
+(9,  7, 'Diproses', 'Petugas memeriksa kualitas air dan melakukan pengurasan pipa di jaringan sekitar.', '2026-11-08 11:00:00'),
+(10, 7, 'Diproses', 'Petugas mengecek tekanan pipa utama dan menyetel valve distribusi.', '2026-11-11 09:00:00'),
+(11, 8, 'Diproses', 'Petugas menyiapkan klem perbaikan dan penggantian fitting sambungan pipa.', '2026-11-12 10:30:00'),
+(12, 7, 'Diproses', 'Petugas melakukan pembilasan (flushing) pipa jaringan pasca hujan.', '2026-11-14 14:00:00'),
+(13, 6, 'Diproses', 'Petugas memantau fluktuasi tekanan air pada jam puncak di lokasi pelanggan.', '2026-11-17 14:00:00'),
 (14, 8, 'Ditolak',  'Alasan Penolakan: Aduan duplikat dengan laporan yang sedang ditangani.', '2026-11-19 16:10:00');
 
 -- Tindak lanjut "Selesai" untuk aduan selesai lainnya (id 7 - 13)
